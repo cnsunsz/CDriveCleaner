@@ -1,0 +1,71 @@
+name: Build CDriveCleaner Native EXE
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Setup .NET SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Build single-file native WPF EXE (net48, zero external DLLs)
+        run: |
+          dotnet build src/CDriveCleaner.csproj -c Release -v minimal
+          $exe = "src\bin\Release\net48\CDriveCleaner.exe"
+          if (-not (Test-Path $exe)) { throw "CDriveCleaner.exe was not produced!" }
+          Get-ChildItem "src\bin\Release\net48" | Select-Object Name, Length | Format-Table -AutoSize
+
+      - name: Headless smoke test & zero-temp-residue verification
+        run: |
+          $exe = "src\bin\Release\net48\CDriveCleaner.exe"
+          $p = Start-Process -FilePath $exe -ArgumentList "--verify-headless" -Wait -PassThru -NoNewWindow
+          if ($p.ExitCode -ne 0) { throw "Headless verification failed with exit code $($p.ExitCode)" }
+
+      - name: Package portable release zip
+        run: |
+          $stage = "publish_stage"
+          New-Item -ItemType Directory -Path "$stage\cli" -Force | Out-Null
+          Copy-Item "src\bin\Release\net48\CDriveCleaner.exe" -Destination "$stage\CDriveCleaner.exe" -Force
+          Copy-Item "README.md", "LICENSE" -Destination $stage -Force
+          Copy-Item "Clean-CDrive.ps1", "一键清理C盘.bat" -Destination "$stage\cli" -Force
+          Compress-Archive -Path "$stage\*" -DestinationPath "CDriveCleaner-Win64-Portable.zip" -Force
+
+      - name: Upload Actions Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: CDriveCleaner-Win64
+          path: |
+            src/bin/Release/net48/CDriveCleaner.exe
+            CDriveCleaner-Win64-Portable.zip
+
+      - name: Publish GitHub Release on version tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = "${{ github.ref_name }}"
+          $notes = @'
+          ### CDrive Cleaner (纯净零残留单文件版)
+          - **手动按需扫描**：启动软件毫秒级瞬开，绝不后台自动全盘扫描，由用户手动点击「开始扫描」触发。
+          - **其他磁盘垃圾扫描（可选项）**：自动识别除 C 盘外的本地固定磁盘（如 D:/E: 等），默认关闭；可按需开启扫描清理其他盘的回收站、临时目录、开发/游戏缓存、自定义迁移的通讯软件纯缓存及崩溃转储文件。
+          - **原生单文件 EXE (`CDriveCleaner.exe`)**：现代极简无边框圆角图形界面，配备彩色分段储存空间条与丝滑胶囊开关。
+          - **100% 零运行时残留**：基于 Windows 10/11 原生内置 `.NET Framework 4.8` 直接加载至内存运行，不向 `%TEMP%` 解压任何文件、不生成 WebView 缓存目录、不写注册表与磁盘日志。
+          - **功能全覆盖**：集成 Dism++『缓存文件』与『过期文件』、五大通讯办公软件（微信 / QQ / 企业微信 / WeLink / 飞书）专项缓存清理、默认关闭可自由勾选的 Dism++『系统相关』可选项，以及无损增量 LZX 透明压缩。
+          '@
+          gh release create $tag "src\bin\Release\net48\CDriveCleaner.exe" "CDriveCleaner-Win64-Portable.zip" `
+            --title "CDrive Cleaner $tag (纯净零残留单文件版)" `
+            --notes $notes

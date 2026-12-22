@@ -2,3 +2,8 @@
 *.zip
 Thumbs.db
 .DS_Store
+src/bin/
+src/obj/
+*.user
+*.suo
+CDriveCleaner.exe
