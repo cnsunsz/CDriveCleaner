@@ -42,6 +42,7 @@ namespace CDriveCleaner
         ExplorerThumbnailDeep,
         RecycleBinDrive,
         OtherDriveShallowJunk,
+        SafeHardLinkMerge,
         LzxCompressDir
     }
 

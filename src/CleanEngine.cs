@@ -48,6 +48,43 @@ namespace CDriveCleaner
             @"Service Worker\ScriptCache"
         };
 
+        // ==================== Win32 原生硬链接与文件唯一 ID API ====================
+        [StructLayout(LayoutKind.Sequential)]
+        private struct BY_HANDLE_FILE_INFORMATION
+        {
+            public uint dwFileAttributes;
+            public System.Runtime.InteropServices.ComTypes.FILETIME ftCreationTime;
+            public System.Runtime.InteropServices.ComTypes.FILETIME ftLastAccessTime;
+            public System.Runtime.InteropServices.ComTypes.FILETIME ftLastWriteTime;
+            public uint dwVolumeSerialNumber;
+            public uint nFileSizeHigh;
+            public uint nFileSizeLow;
+            public uint nNumberOfLinks;
+            public uint nFileIndexHigh;
+            public uint nFileIndexLow;
+        }
+
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        private static extern bool CreateHardLinkW(string lpFileName, string lpExistingFileName, IntPtr lpSecurityAttributes);
+
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        private static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFileW(
+            string lpFileName,
+            uint dwDesiredAccess,
+            FileShare dwShareMode,
+            IntPtr lpSecurityAttributes,
+            FileMode dwCreationDisposition,
+            uint dwFlagsAndAttributes,
+            IntPtr hTemplateFile);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool GetFileInformationByHandle(
+            Microsoft.Win32.SafeHandles.SafeFileHandle hFile,
+            out BY_HANDLE_FILE_INFORMATION lpFileInformation);
+
+        private const uint FILE_READ_ATTRIBUTES = 0x0080;
+        private const uint FILE_FLAG_BACKUP_SEMANTICS = 0x02000000;
+
         // ==================== Win32 回收站原生 API（支持指定盘符，零 COM 残留） ====================
         [StructLayout(LayoutKind.Sequential, Pack = 4)]
         private struct SHQUERYRBINFO
@@ -400,6 +437,7 @@ namespace CDriveCleaner
                 @"C:\$Windows.~BT",
                 @"C:\$Windows.~WS",
                 @"C:\$SysReset",
+                @"C:\$HardLinkBackup",
                 @"C:\Windows\Panther\NewOS",
                 @"C:\Windows\WinSxS\Temp\PendingDeletes"
             };
@@ -414,7 +452,7 @@ namespace CDriveCleaner
             {
                 Id = "exp_old_dism_sys",
                 Title = "[过期文件] 以前的 Dism++ 组件与旧系统残留",
-                Subtitle = @"清理 Dism++ 临时组件、Windows.old、$Windows.~BT 及 WinSxS PendingDeletes",
+                Subtitle = @"清理 Dism++ 临时组件、$HardLinkBackup 备份残留、Windows.old、$Windows.~BT 及 WinSxS PendingDeletes",
                 Category = CleanCategory.ExpiredFiles,
                 IconBg = "#FF9500",
                 IconPath = IconClock,
@@ -560,6 +598,24 @@ namespace CDriveCleaner
 
             list.Add(new CleanItemViewModel
             {
+                Id = "opt_safe_hardlink_merge",
+                Title = "[可选专项] 安全硬链接去重合并 (用户静态包目录)",
+                Subtitle = "仅在同权限用户静态目录 (Programs / WinGet / Python) 内对 >=256KB 相同动态库建立硬链接去重（不碰系统目录）",
+                Category = CleanCategory.SystemOptional,
+                IconBg = "#5856D6",
+                IconPath = IconArchive,
+                IsSelected = false,
+                SpecialKind = SpecialActionKind.SafeHardLinkMerge,
+                TargetPaths = DeduplicateExisting(new[]
+                {
+                    Path.Combine(localApp, "Programs"),
+                    Path.Combine(localApp, @"Microsoft\WinGet\Packages"),
+                    Path.Combine(localApp, "Python")
+                })
+            });
+
+            list.Add(new CleanItemViewModel
+            {
                 Id = "opt_gpu_shader",
                 Title = "[可选专项] AMD / DirectX 显卡着色器缓存",
                 Subtitle = "清理 AMD DxcCache / DxCache / VkCache 与 Direct3D D3DSCache（首次进游戏会重新编译）",
@@ -676,6 +732,7 @@ namespace CDriveCleaner
                     Path.Combine(root, "Config.Msi"),
                     Path.Combine(root, "$Windows.~BT"),
                     Path.Combine(root, "$Windows.~WS"),
+                    Path.Combine(root, "$HardLinkBackup"),
                     Path.Combine(root, "npm-cache"),
                     Path.Combine(root, "pip-cache"),
                     Path.Combine(root, "uv-cache"),
@@ -1160,6 +1217,10 @@ namespace CDriveCleaner
                     detectedMetaList = junkFiles;
                     break;
 
+                case SpecialActionKind.SafeHardLinkMerge:
+                    bytes = FindDuplicateFilesForHardLink(item.TargetPaths, out _);
+                    break;
+
                 case SpecialActionKind.EdgeBrowserCache:
                     bytes = SumPathsBytes(item.TargetPaths);
                     string edgeDef = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"Microsoft\Edge\User Data\Default");
@@ -1496,6 +1557,28 @@ namespace CDriveCleaner
                     return (freed, "已清理", $"[完成] {item.Title}：释放 {CleanItemViewModel.FormatRawBytes(freed)}");
                 }
 
+                case SpecialActionKind.SafeHardLinkMerge:
+                {
+                    progressCallback?.Invoke("正在校验重复静态文件哈希并建立安全硬链接...");
+                    long savable = FindDuplicateFilesForHardLink(item.TargetPaths, out var pairs);
+                    if (pairs.Count == 0 || savable <= 0)
+                        return (0, "无重复文件", $"[完成] {item.Title}：未发现可合并的同权限重复动态库");
+
+                    long actualSaved = 0;
+                    int mergedCount = 0;
+                    foreach (var pair in pairs)
+                    {
+                        progressCallback?.Invoke($"正在合并硬链接 ({mergedCount + 1}/{pairs.Count})：{Path.GetFileName(pair.Duplicate)}");
+                        if (TryReplaceWithHardLinkAtomic(pair.Primary, pair.Duplicate))
+                        {
+                            actualSaved += pair.Size;
+                            mergedCount++;
+                        }
+                    }
+                    string badge = mergedCount > 0 ? $"已合并 {mergedCount} 个" : "占用中跳过";
+                    return (actualSaved, badge, $"[完成] {item.Title}：成功合并 {mergedCount}/{pairs.Count} 个重复文件，释放约 {CleanItemViewModel.FormatRawBytes(actualSaved)}");
+                }
+
                 default:
                 {
                     long before = SumPathsBytes(item.TargetPaths);
@@ -1565,6 +1648,199 @@ namespace CDriveCleaner
             long after = SumPathsBytes(paths);
             long freed = Math.Max(0, before - after);
             return (freed, "已清理", $"[完成] {title}：释放 {CleanItemViewModel.FormatRawBytes(freed)}");
+        }
+
+        // ==================== 安全同权限硬链接去重引擎 ====================
+
+        /// <summary>
+        /// 获取文件在 NTFS 卷上的唯一物理标识（卷序列号 + 64 位 FileIndex），用于跳过已硬链接在一起的文件
+        /// </summary>
+        private static bool TryGetFileUniqueId(string filePath, out ulong volumeId, out ulong fileIndex)
+        {
+            volumeId = 0;
+            fileIndex = 0;
+            try
+            {
+                using var handle = CreateFileW(
+                    filePath,
+                    FILE_READ_ATTRIBUTES,
+                    FileShare.ReadWrite | FileShare.Delete,
+                    IntPtr.Zero,
+                    FileMode.Open,
+                    FILE_FLAG_BACKUP_SEMANTICS,
+                    IntPtr.Zero);
+
+                if (handle.IsInvalid) return false;
+                if (!GetFileInformationByHandle(handle, out var info)) return false;
+
+                volumeId = info.dwVolumeSerialNumber;
+                fileIndex = ((ulong)info.nFileIndexHigh << 32) | info.nFileIndexLow;
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private static string ComputeFileSha256(string filePath)
+        {
+            try
+            {
+                using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                using var sha = System.Security.Cryptography.SHA256.Create();
+                byte[] hash = sha.ComputeHash(fs);
+                return BitConverter.ToString(hash).Replace("-", string.Empty);
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        /// <summary>
+        /// 仅在同权限用户静态目录内查找内容完全相同且尚未硬链接合并的二进制文件（>= 256 KB）
+        /// </summary>
+        private static long FindDuplicateFilesForHardLink(List<string> roots, out List<(string Primary, string Duplicate, long Size)> pairs)
+        {
+            pairs = new List<(string Primary, string Duplicate, long Size)>();
+            if (roots == null || roots.Count == 0) return 0;
+
+            var allowedExts = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            {
+                ".dll", ".pyd", ".lib", ".so", ".wasm", ".pak", ".bin"
+            };
+
+            const long minSize = 256L * 1024;
+            var bySize = new Dictionary<long, List<string>>();
+            var seenPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (var root in roots)
+            {
+                if (string.IsNullOrWhiteSpace(root) || !Directory.Exists(root)) continue;
+                var stack = new Stack<string>();
+                stack.Push(root);
+                while (stack.Count > 0)
+                {
+                    string curr = stack.Pop();
+                    try
+                    {
+                        var di = new DirectoryInfo(curr);
+                        if ((di.Attributes & FileAttributes.ReparsePoint) != 0) continue;
+
+                        foreach (var f in di.EnumerateFiles())
+                        {
+                            try
+                            {
+                                if ((f.Attributes & FileAttributes.ReparsePoint) != 0) continue;
+                                if (f.Length < minSize) continue;
+                                if (!allowedExts.Contains(f.Extension)) continue;
+                                if (!seenPaths.Add(f.FullName)) continue;
+
+                                if (!bySize.TryGetValue(f.Length, out var bucket))
+                                {
+                                    bucket = new List<string>();
+                                    bySize[f.Length] = bucket;
+                                }
+                                bucket.Add(f.FullName);
+                            }
+                            catch { }
+                        }
+
+                        foreach (var sub in di.EnumerateDirectories())
+                        {
+                            try
+                            {
+                                if ((sub.Attributes & FileAttributes.ReparsePoint) == 0)
+                                    stack.Push(sub.FullName);
+                            }
+                            catch { }
+                        }
+                    }
+                    catch { }
+                }
+            }
+
+            long totalSavable = 0;
+            foreach (var kvp in bySize)
+            {
+                if (kvp.Value.Count < 2) continue;
+                long fileSize = kvp.Key;
+
+                // 按卷 + 完整 SHA-256 分组，并排除已经指向同一物理 FileIndex 的硬链接文件
+                var hashGroups = new Dictionary<string, (string Primary, ulong PrimaryVol, ulong PrimaryIdx, HashSet<string> LinkedIds)>(StringComparer.OrdinalIgnoreCase);
+
+                foreach (var path in kvp.Value)
+                {
+                    if (!TryGetFileUniqueId(path, out ulong vol, out ulong fIdx)) continue;
+                    string idKey = $"{vol}:{fIdx}";
+
+                    string hash = ComputeFileSha256(path);
+                    if (string.IsNullOrEmpty(hash)) continue;
+                    string groupKey = $"{vol}|{hash}";
+
+                    if (!hashGroups.TryGetValue(groupKey, out var grp))
+                    {
+                        var linked = new HashSet<string>(StringComparer.Ordinal) { idKey };
+                        hashGroups[groupKey] = (path, vol, fIdx, linked);
+                    }
+                    else
+                    {
+                        if (grp.LinkedIds.Add(idKey))
+                        {
+                            pairs.Add((grp.Primary, path, fileSize));
+                            totalSavable += fileSize;
+                        }
+                    }
+                }
+            }
+
+            return totalSavable;
+        }
+
+        /// <summary>
+        /// 原子化同目录硬链接替换（先创建临时硬链接，成功后再替换原文件，失败自动回滚，零残留过渡文件）
+        /// </summary>
+        private static bool TryReplaceWithHardLinkAtomic(string primaryPath, string duplicatePath)
+        {
+            if (!File.Exists(primaryPath) || !File.Exists(duplicatePath)) return false;
+            if (!TryGetFileUniqueId(primaryPath, out ulong pVol, out ulong pIdx)) return false;
+            if (!TryGetFileUniqueId(duplicatePath, out ulong dVol, out ulong dIdx)) return false;
+            if (pVol != dVol || pIdx == dIdx) return false;
+
+            string dir = Path.GetDirectoryName(duplicatePath);
+            if (string.IsNullOrEmpty(dir)) return false;
+
+            string token = Guid.NewGuid().ToString("N").Substring(0, 8);
+            string tempLink = Path.Combine(dir, $".cdl_hl_{token}.tmp");
+            string backupFile = Path.Combine(dir, $".cdl_bak_{token}.tmp");
+            bool movedOriginalToBackup = false;
+
+            try
+            {
+                if (!CreateHardLinkW(tempLink, primaryPath, IntPtr.Zero))
+                    return false;
+
+                File.Move(duplicatePath, backupFile);
+                movedOriginalToBackup = true;
+
+                File.Move(tempLink, duplicatePath);
+                TryDeleteFile(backupFile);
+                return true;
+            }
+            catch
+            {
+                if (movedOriginalToBackup && !File.Exists(duplicatePath) && File.Exists(backupFile))
+                {
+                    try { File.Move(backupFile, duplicatePath); } catch { }
+                }
+                return false;
+            }
+            finally
+            {
+                if (File.Exists(tempLink)) TryDeleteFile(tempLink);
+                if (movedOriginalToBackup && File.Exists(duplicatePath) && File.Exists(backupFile)) TryDeleteFile(backupFile);
+            }
         }
 
         // ==================== 底层系统查询与文件操作辅助方法 ====================
