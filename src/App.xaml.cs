@@ -77,7 +77,8 @@ namespace CDriveCleaner
                     throw new InvalidOperationException("OtherDrives and BloatwareRemoval items must be optional and unchecked by default!");
 
                 var bloatApps = BloatwareScanner.ScanInstalledBloatware();
-                Console.WriteLine($"[VERIFY-BLOATWARE] DetectedApps={bloatApps.Count}");
+                var allApps = BloatwareScanner.ScanAllInstalledApps();
+                Console.WriteLine($"[VERIFY-APPS] Bloatware={bloatApps.Count}, AllInstalled={allApps.Count}");
 
                 // 断言 2：模拟手动点击扫描全模块（含其他盘可选项）无异常
                 foreach (var item in catalog)

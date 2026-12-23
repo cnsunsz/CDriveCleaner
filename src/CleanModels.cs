@@ -22,6 +22,8 @@ namespace CDriveCleaner
         OtherDrives,
         /// <summary>国内常见推广/流氓软件卸载与残留深度清理（类 Geek，默认不勾选）</summary>
         BloatwareRemoval,
+        /// <summary>通用已安装软件查找、卸载与残留深度清理（全量软件列表）</summary>
+        AllInstalledApps,
         /// <summary>无损 LZX 透明压缩目录</summary>
         LzxCompression
     }
@@ -47,6 +49,7 @@ namespace CDriveCleaner
         SafeHardLinkMerge,
         BloatwareResidue,
         BloatwareAppUninstall,
+        GenericAppUninstall,
         LzxCompressDir
     }
 
@@ -250,6 +253,13 @@ namespace CDriveCleaner
                 StatusText = _sizeBytes > 0 ? $"已装 {FormatRawBytes(_sizeBytes)}" : "已检测到";
                 BadgeColor = "#FF3B30";
                 BadgeBg = "#FFECEB";
+                return;
+            }
+            if (SpecialKind == SpecialActionKind.GenericAppUninstall)
+            {
+                StatusText = _sizeBytes > 0 ? FormatRawBytes(_sizeBytes) : "已安装";
+                BadgeColor = "#007AFF";
+                BadgeBg = "#E8F2FF";
                 return;
             }
 

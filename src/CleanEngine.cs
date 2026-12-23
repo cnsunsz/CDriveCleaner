@@ -1235,6 +1235,10 @@ namespace CDriveCleaner
                     bytes = item.AppEntry?.EstimatedBytes ?? 0;
                     break;
 
+                case SpecialActionKind.GenericAppUninstall:
+                    bytes = item.AppEntry?.EstimatedBytes ?? 0;
+                    break;
+
                 case SpecialActionKind.EdgeBrowserCache:
                     bytes = SumPathsBytes(item.TargetPaths);
                     string edgeDef = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"Microsoft\Edge\User Data\Default");
@@ -1598,6 +1602,9 @@ namespace CDriveCleaner
 
                 case SpecialActionKind.BloatwareAppUninstall:
                     return BloatwareScanner.ExecuteAppUninstallAndClean(item.AppEntry, progressCallback);
+
+                case SpecialActionKind.GenericAppUninstall:
+                    return BloatwareScanner.ExecuteGenericAppUninstallAndClean(item.AppEntry, progressCallback);
 
                 default:
                 {

@@ -258,6 +258,169 @@ namespace CDriveCleaner
         }
 
         /// <summary>
+        /// 通用类 Geek 扫描：枚举电脑上所有可见的已安装软件（支持搜索过滤与卸载清残留）
+        /// </summary>
+        public static List<DetectedAppEntry> ScanAllInstalledApps()
+        {
+            var found = new List<DetectedAppEntry>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            var roots = new (RegistryKey Hive, string SubPath, bool IsHKCU)[]
+            {
+                (Registry.LocalMachine, @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall", false),
+                (Registry.LocalMachine, @"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall", false),
+                (Registry.CurrentUser, @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall", true)
+            };
+
+            foreach (var (hive, subPath, isHkcu) in roots)
+            {
+                try
+                {
+                    using var baseKey = hive.OpenSubKey(subPath);
+                    if (baseKey == null) continue;
+
+                    foreach (var keyName in baseKey.GetSubKeyNames())
+                    {
+                        try
+                        {
+                            using var appKey = baseKey.OpenSubKey(keyName);
+                            if (appKey == null) continue;
+
+                            // 跳过系统隐藏组件与更新补丁
+                            if (appKey.GetValue("SystemComponent") is int sysComp && sysComp == 1) continue;
+                            string releaseType = appKey.GetValue("ReleaseType") as string ?? string.Empty;
+                            if (releaseType.IndexOf("Update", StringComparison.OrdinalIgnoreCase) >= 0) continue;
+                            if (appKey.GetValue("ParentKeyName") != null) continue;
+
+                            string displayName = (appKey.GetValue("DisplayName") as string ?? string.Empty).Trim();
+                            if (string.IsNullOrEmpty(displayName)) continue;
+
+                            string uninstallStr = (appKey.GetValue("UninstallString") as string ?? string.Empty).Trim();
+                            string quietUninstallStr = (appKey.GetValue("QuietUninstallString") as string ?? string.Empty).Trim();
+                            if (string.IsNullOrEmpty(uninstallStr) && string.IsNullOrEmpty(quietUninstallStr)) continue;
+
+                            string installLoc = (appKey.GetValue("InstallLocation") as string ?? string.Empty).Trim().Trim('"');
+                            string publisher = (appKey.GetValue("Publisher") as string ?? string.Empty).Trim();
+                            string version = (appKey.GetValue("DisplayVersion") as string ?? string.Empty).Trim();
+
+                            string dedupKey = $"{displayName}|{version}";
+                            if (!seen.Add(dedupKey)) continue;
+
+                            long estBytes = 0;
+                            object estKbObj = appKey.GetValue("EstimatedSize");
+                            if (estKbObj is int kbInt && kbInt > 0) estBytes = kbInt * 1024L;
+                            else if (estKbObj is long kbLong && kbLong > 0) estBytes = kbLong * 1024L;
+
+                            found.Add(new DetectedAppEntry
+                            {
+                                DisplayName = displayName,
+                                Publisher = publisher,
+                                Version = version,
+                                InstallLocation = installLoc,
+                                UninstallString = uninstallStr,
+                                QuietUninstallString = quietUninstallStr,
+                                IsHKCU = isHkcu,
+                                RegKeyPath = $@"{subPath}\{keyName}",
+                                EstimatedBytes = estBytes
+                            });
+                        }
+                        catch { }
+                    }
+                }
+                catch { }
+            }
+
+            return found.OrderBy(a => a.DisplayName, StringComparer.CurrentCultureIgnoreCase).ToList();
+        }
+
+        /// <summary>
+        /// 通用类 Geek 卸载与残留深度清理（调用自带卸载器 -> 精确清扫残留文件夹与注册表键）
+        /// </summary>
+        public static (long FreedBytes, string Badge, string LogLine) ExecuteGenericAppUninstallAndClean(DetectedAppEntry app, Action<string> progressCallback = null)
+        {
+            if (app == null) return (0, "无效条目", "[跳过] 未找到软件信息");
+
+            long before = (!string.IsNullOrWhiteSpace(app.InstallLocation) && Directory.Exists(app.InstallLocation))
+                ? CleanEngine.GetPathSizeBytes(app.InstallLocation)
+                : app.EstimatedBytes;
+
+            // 1. 调用软件自带卸载程序（通用软件优先使用标准 UninstallString 以保留用户交互选项）
+            string cmd = !string.IsNullOrWhiteSpace(app.UninstallString) ? app.UninstallString : app.QuietUninstallString;
+            if (!string.IsNullOrWhiteSpace(cmd))
+            {
+                progressCallback?.Invoke($"正在调用卸载程序：{app.DisplayName} ...");
+                RunUninstallCommand(cmd);
+                Thread.Sleep(1000);
+            }
+
+            // 2. 构造安全精确匹配令牌（仅用 InstallLocation 末级文件夹名与去版本号的软件核心名，避免误删）
+            var genericStopWords = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+            {
+                "app", "apps", "bin", "client", "common", "data", "desktop", "driver", "drivers",
+                "files", "game", "games", "microsoft", "office", "program", "program files", "program files (x86)",
+                "programs", "runtime", "setup", "software", "system", "tools", "update", "updater", "windows", "x64", "x86"
+            };
+
+            var tokens = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (!string.IsNullOrWhiteSpace(app.InstallLocation))
+            {
+                string leaf = Path.GetFileName(app.InstallLocation.TrimEnd('\\'));
+                if (!string.IsNullOrWhiteSpace(leaf) && leaf.Length >= 4 && !genericStopWords.Contains(leaf))
+                    tokens.Add(leaf);
+            }
+            string cleanName = Regex.Replace(app.DisplayName ?? string.Empty, @"\s*\(?v?\d+(\.\d+)*\)?\s*|\s*(x64|x86|64-bit|32-bit)\s*$", "", RegexOptions.IgnoreCase).Trim();
+            if (cleanName.Length >= 4 && !genericStopWords.Contains(cleanName))
+                tokens.Add(cleanName);
+
+            // 3. 清理残留文件夹（原安装目录 + AppData/ProgramData 下精确同名文件夹）
+            int removedDirs = 0;
+            long freedDirs = 0;
+            var candidateDirs = new List<string>();
+            if (!string.IsNullOrWhiteSpace(app.InstallLocation) && Directory.Exists(app.InstallLocation) && !IsUnsafeRootPath(app.InstallLocation))
+                candidateDirs.Add(app.InstallLocation);
+
+            string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            string roaming = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+            string pd = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
+            foreach (var baseDir in new[] { local, roaming, pd })
+            {
+                foreach (var tk in tokens)
+                {
+                    string exact = Path.Combine(baseDir, tk);
+                    if (Directory.Exists(exact) && !IsUnsafeRootPath(exact))
+                        candidateDirs.Add(exact);
+                }
+            }
+
+            foreach (var d in candidateDirs.Distinct(StringComparer.OrdinalIgnoreCase))
+            {
+                if (!Directory.Exists(d)) continue;
+                long dBefore = CleanEngine.GetPathSizeBytes(d);
+                progressCallback?.Invoke($"正在清扫残留目录：{d}");
+                TryDeleteDirectoryForce(d);
+                long dAfter = Directory.Exists(d) ? CleanEngine.GetPathSizeBytes(d) : 0;
+                freedDirs += Math.Max(0, dBefore - dAfter);
+                if (!Directory.Exists(d)) removedDirs++;
+            }
+
+            // 4. 清理注册表残留键（卸载项本身 + HKCU/HKLM 下精确同名键）
+            int removedRegs = 0;
+            if (TryDeleteRegTree(app.IsHKCU ? Registry.CurrentUser : Registry.LocalMachine, app.RegKeyPath))
+                removedRegs++;
+
+            foreach (var tk in tokens)
+            {
+                if (TryDeleteRegTree(Registry.CurrentUser, $@"Software\{tk}")) removedRegs++;
+                if (TryDeleteRegTree(Registry.LocalMachine, $@"SOFTWARE\{tk}")) removedRegs++;
+                if (TryDeleteRegTree(Registry.LocalMachine, $@"SOFTWARE\WOW6432Node\{tk}")) removedRegs++;
+            }
+
+            long totalFreed = Math.Max(freedDirs, Math.Max(0, before - ((!string.IsNullOrWhiteSpace(app.InstallLocation) && Directory.Exists(app.InstallLocation)) ? CleanEngine.GetPathSizeBytes(app.InstallLocation) : 0)));
+            string badge = $"已卸载(录{removedDirs}/注{removedRegs})";
+            return (totalFreed, badge, $"[通用卸载] {app.DisplayName}：释放约 {CleanItemViewModel.FormatRawBytes(totalFreed)}，清除残留目录 {removedDirs} 个，清除注册表键 {removedRegs} 个");
+        }
+
+        /// <summary>
         /// 统计某个家族当前的残留文件总字节数以及隐藏后台引擎/服务/计划任务/自启项/注册表总数
         /// </summary>
         public static long ScanFamilyResidueBytes(CleanItemViewModel item, out int regOrSvcCount)

@@ -165,8 +165,14 @@
 
                         <RadioButton x:Name="NavBloatware"
                                      Style="{StaticResource SidebarNavStyle}"
-                                     Content="软件卸载与残留"
+                                     Content="推广与流氓清理"
                                      Tag="M12,2 L4,5.5 V11.5 C4,16.8 7.4,21.6 12,23 C16.6,21.6 20,16.8 20,11.5 V5.5 Z M9,9 L15,15 M15,9 L9,15"
+                                     Checked="NavRadio_Checked"/>
+
+                        <RadioButton x:Name="NavAllApps"
+                                     Style="{StaticResource SidebarNavStyle}"
+                                     Content="全部已装软件"
+                                     Tag="M4,4 H10 V10 H4 Z M14,4 H20 V10 H14 Z M4,14 H10 V20 H4 Z M14,14 H20 V20 H14 Z"
                                      Checked="NavRadio_Checked"/>
 
                         <RadioButton x:Name="NavCompress"
@@ -329,7 +335,7 @@
                     </StackPanel>
                 </Border>
 
-                <!-- 3. 列表上方提示与快捷全选栏 -->
+                <!-- 3. 列表上方提示、搜索框与快捷全选栏 -->
                 <Grid Grid.Row="2" Margin="28,0,28,4">
                     <TextBlock x:Name="SectionHintText"
                                Text="已开启聊天记录数据库保护 · 点击右下角「开始扫描」检测各模块空间"
@@ -337,6 +343,32 @@
                                Foreground="#8E8E93"
                                VerticalAlignment="Center"/>
                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+                        <Border x:Name="AppSearchBoxBorder"
+                                Background="#FFFFFF"
+                                BorderBrush="#D2D2D7"
+                                BorderThickness="1"
+                                CornerRadius="8"
+                                Padding="8,2"
+                                Margin="0,0,10,0"
+                                Width="210"
+                                Visibility="Collapsed">
+                            <Grid>
+                                <TextBox x:Name="AppSearchTextBox"
+                                         BorderThickness="0"
+                                         Background="Transparent"
+                                         FontSize="12"
+                                         VerticalContentAlignment="Center"
+                                         Foreground="#1D1D1F"
+                                         TextChanged="AppSearchTextBox_TextChanged"/>
+                                <TextBlock x:Name="AppSearchPlaceholder"
+                                           Text="搜索软件名 / 发布者..."
+                                           FontSize="12"
+                                           Foreground="#8E8E93"
+                                           IsHitTestVisible="False"
+                                           VerticalAlignment="Center"
+                                           Margin="2,0,0,0"/>
+                            </Grid>
+                        </Border>
                         <Button Content="全选本页"
                                 Style="{StaticResource SecondaryButtonStyle}"
                                 Padding="10,4"
