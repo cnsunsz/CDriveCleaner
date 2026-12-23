@@ -258,7 +258,7 @@ namespace CDriveCleaner
         }
 
         /// <summary>
-        /// 统计某个家族当前的残留文件总字节数（同时动态更新 TargetPaths 与状态）
+        /// 统计某个家族当前的残留文件总字节数以及隐藏后台引擎/服务/计划任务/自启项/注册表总数
         /// </summary>
         public static long ScanFamilyResidueBytes(CleanItemViewModel item, out int regOrSvcCount)
         {
@@ -270,30 +270,43 @@ namespace CDriveCleaner
             item.TargetPaths = dirs;
             long bytes = CleanEngine.SumPathsBytes(dirs);
 
-            // 统计注册表残留键数量
+            // 1. 后台驻留进程
+            foreach (var pName in fam.ProcessNames)
+            {
+                try { regOrSvcCount += Process.GetProcessesByName(pName).Length; } catch { }
+            }
+
+            // 2. 残留服务
+            foreach (var svcName in fam.ServiceNames)
+                if (ServiceExists(svcName)) regOrSvcCount++;
+
+            // 3. 隐藏计划任务
+            regOrSvcCount += FindMatchingScheduledTasks(fam).Count;
+
+            // 4. 开机自启动注册表项 & 启动文件夹残留
+            regOrSvcCount += FindMatchingStartupEntries(fam).Count;
+            regOrSvcCount += FindMatchingStartupShortcuts(fam).Count;
+
+            // 5. 注册表残留键
             foreach (var rk in fam.RegSubKeysHKCU)
                 if (RegKeyExists(Registry.CurrentUser, rk)) regOrSvcCount++;
             foreach (var rk in fam.RegSubKeysHKLM)
                 if (RegKeyExists(Registry.LocalMachine, rk)) regOrSvcCount++;
 
-            // 统计残留服务数量
-            foreach (var svcName in fam.ServiceNames)
-                if (ServiceExists(svcName)) regOrSvcCount++;
-
             return bytes;
         }
 
         /// <summary>
-        /// 执行某个流氓软件家族的彻底残留清理（结束匹配进程 -> 停删残留服务 -> 清空目录 -> 清除注册表残留键）
+        /// 执行某个流氓软件家族的彻底残留清理（结束后台引擎进程 -> 停删残留服务 -> 删除计划任务 -> 移除自启项与快捷方式 -> 清空目录 -> 清除注册表残留键）
         /// </summary>
         public static (long FreedBytes, string Badge, string LogLine) ExecuteFamilyResidueClean(CleanItemViewModel item, Action<string> progressCallback = null)
         {
             var fam = Families.FirstOrDefault(f => f.Id == item.Id);
             if (fam == null) return (0, "未知家族", $"[跳过] {item.Title}");
 
-            progressCallback?.Invoke($"正在清理 {fam.Title} 进程与残留服务...");
+            progressCallback?.Invoke($"正在扫描并终止 {fam.Title} 后台驻留引擎与进程...");
 
-            // 1. 仅结束精确匹配的推广进程名
+            // 1. 仅结束精确匹配的推广/后台守护进程名
             int killedProcs = 0;
             foreach (var pName in fam.ProcessNames)
             {
@@ -304,7 +317,7 @@ namespace CDriveCleaner
             }
             if (killedProcs > 0) Thread.Sleep(500);
 
-            // 2. 停用并移除对应的残留服务
+            // 2. 停用并移除对应的残留后台服务
             int removedSvcs = 0;
             foreach (var svcName in fam.ServiceNames)
             {
@@ -323,7 +336,26 @@ namespace CDriveCleaner
                 removedSvcs++;
             }
 
-            // 3. 删除匹配的残留目录（安全保护白名单路径）
+            // 3. 删除匹配的隐藏计划任务（防止重启或定时复活）
+            int removedTasks = 0;
+            foreach (var taskName in FindMatchingScheduledTasks(fam))
+            {
+                progressCallback?.Invoke($"正在移除隐藏计划任务：{taskName}");
+                if (DeleteScheduledTask(taskName)) removedTasks++;
+            }
+
+            // 4. 删除开机自启动注册表项与启动文件夹残留快捷方式
+            int removedStartups = 0;
+            foreach (var se in FindMatchingStartupEntries(fam))
+            {
+                if (DeleteStartupEntry(se.Hive, se.SubPath, se.ValueName)) removedStartups++;
+            }
+            foreach (var lnk in FindMatchingStartupShortcuts(fam))
+            {
+                try { File.SetAttributes(lnk, FileAttributes.Normal); File.Delete(lnk); removedStartups++; } catch { }
+            }
+
+            // 5. 删除匹配的残留目录（安全保护白名单路径）
             var dirs = ResolveExistingFamilyDirs(fam);
             long before = CleanEngine.SumPathsBytes(dirs);
             foreach (var d in dirs)
@@ -335,18 +367,19 @@ namespace CDriveCleaner
             long after = CleanEngine.SumPathsBytes(dirs);
             long freed = Math.Max(0, before - after);
 
-            // 4. 删除对应的残留注册表键
+            // 6. 删除对应的残留注册表键
             int removedRegs = 0;
             foreach (var rk in fam.RegSubKeysHKCU)
                 if (TryDeleteRegTree(Registry.CurrentUser, rk)) removedRegs++;
             foreach (var rk in fam.RegSubKeysHKLM)
                 if (TryDeleteRegTree(Registry.LocalMachine, rk)) removedRegs++;
 
-            string badge = (freed > 0 || removedSvcs > 0 || removedRegs > 0)
-                ? $"已清理(服{removedSvcs}/注{removedRegs})"
+            bool anyAction = (freed > 0 || killedProcs > 0 || removedSvcs > 0 || removedTasks > 0 || removedStartups > 0 || removedRegs > 0);
+            string badge = anyAction
+                ? $"已清(进{killedProcs}/服{removedSvcs}/任{removedTasks}/启{removedStartups})"
                 : "非常干净";
 
-            return (freed, badge, $"[完成] {fam.Title}：释放 {CleanItemViewModel.FormatRawBytes(freed)}，结束进程 {killedProcs}，移除服务 {removedSvcs}，清理注册表键 {removedRegs}");
+            return (freed, badge, $"[完成] {fam.Title}：释放 {CleanItemViewModel.FormatRawBytes(freed)}，结束后台进程 {killedProcs}，移除服务 {removedSvcs}，删除计划任务 {removedTasks}，清理自启项 {removedStartups}，清理注册表键 {removedRegs}");
         }
 
         /// <summary>
@@ -479,6 +512,149 @@ namespace CDriveCleaner
                 return ServiceController.GetServices().Any(s => s.ServiceName.Equals(serviceName, StringComparison.OrdinalIgnoreCase));
             }
             catch { return false; }
+        }
+
+        private static List<string> FindMatchingScheduledTasks(BloatwareFamily fam)
+        {
+            var matched = new List<string>();
+            try
+            {
+                var psi = new ProcessStartInfo
+                {
+                    FileName = "schtasks.exe",
+                    Arguments = "/query /fo csv /nh",
+                    CreateNoWindow = true,
+                    UseShellExecute = false,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true
+                };
+                using var p = Process.Start(psi);
+                if (p == null) return matched;
+                string output = p.StandardOutput.ReadToEnd();
+                p.WaitForExit(10000);
+
+                var keywords = fam.ProcessNames.Concat(fam.ServiceNames).Concat(fam.UninstallKeywords)
+                    .Where(k => !string.IsNullOrWhiteSpace(k) && k.Length >= 3)
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .ToArray();
+
+                using var reader = new StringReader(output);
+                string line;
+                var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                while ((line = reader.ReadLine()) != null)
+                {
+                    if (!line.StartsWith("\"", StringComparison.Ordinal)) continue;
+                    int endQ = line.IndexOf('"', 1);
+                    if (endQ <= 1) continue;
+                    string taskName = line.Substring(1, endQ - 1).Trim();
+                    if (string.IsNullOrEmpty(taskName) || taskName.StartsWith(@"\Microsoft\", StringComparison.OrdinalIgnoreCase))
+                        continue;
+
+                    string low = taskName.ToLowerInvariant();
+                    if (WhitelistKeywords.Any(w => low.Contains(w.ToLowerInvariant()))) continue;
+                    if (keywords.Any(kw => low.Contains(kw.ToLowerInvariant())) && seen.Add(taskName))
+                        matched.Add(taskName);
+                }
+            }
+            catch { }
+            return matched;
+        }
+
+        private static bool DeleteScheduledTask(string taskName)
+        {
+            try
+            {
+                var psi = new ProcessStartInfo
+                {
+                    FileName = "schtasks.exe",
+                    Arguments = $"/delete /tn \"{taskName}\" /f",
+                    CreateNoWindow = true,
+                    UseShellExecute = false
+                };
+                using var p = Process.Start(psi);
+                p?.WaitForExit(8000);
+                return p != null && p.ExitCode == 0;
+            }
+            catch { return false; }
+        }
+
+        private static List<(RegistryKey Hive, string SubPath, string ValueName)> FindMatchingStartupEntries(BloatwareFamily fam)
+        {
+            var matched = new List<(RegistryKey, string, string)>();
+            var keywords = fam.ProcessNames.Concat(fam.ServiceNames).Concat(fam.UninstallKeywords)
+                .Where(k => !string.IsNullOrWhiteSpace(k) && k.Length >= 3)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+
+            var runKeys = new (RegistryKey Hive, string SubPath)[]
+            {
+                (Registry.CurrentUser, @"SOFTWARE\Microsoft\Windows\CurrentVersion\Run"),
+                (Registry.CurrentUser, @"SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce"),
+                (Registry.LocalMachine, @"SOFTWARE\Microsoft\Windows\CurrentVersion\Run"),
+                (Registry.LocalMachine, @"SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce"),
+                (Registry.LocalMachine, @"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run")
+            };
+
+            foreach (var (hive, subPath) in runKeys)
+            {
+                try
+                {
+                    using var k = hive.OpenSubKey(subPath, false);
+                    if (k == null) continue;
+                    foreach (var valName in k.GetValueNames())
+                    {
+                        string valData = (k.GetValue(valName) as string ?? string.Empty);
+                        string combined = $"{valName} {valData}".ToLowerInvariant();
+                        if (WhitelistKeywords.Any(w => combined.Contains(w.ToLowerInvariant()))) continue;
+                        if (keywords.Any(kw => combined.Contains(kw.ToLowerInvariant())))
+                            matched.Add((hive, subPath, valName));
+                    }
+                }
+                catch { }
+            }
+            return matched;
+        }
+
+        private static bool DeleteStartupEntry(RegistryKey hive, string subPath, string valueName)
+        {
+            try
+            {
+                using var k = hive.OpenSubKey(subPath, true);
+                if (k == null) return false;
+                k.DeleteValue(valueName, false);
+                return true;
+            }
+            catch { return false; }
+        }
+
+        private static List<string> FindMatchingStartupShortcuts(BloatwareFamily fam)
+        {
+            var matched = new List<string>();
+            var keywords = fam.ProcessNames.Concat(fam.ServiceNames).Concat(fam.UninstallKeywords)
+                .Where(k => !string.IsNullOrWhiteSpace(k) && k.Length >= 3)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+
+            foreach (var dir in new[]
+            {
+                Environment.GetFolderPath(Environment.SpecialFolder.Startup),
+                Environment.GetFolderPath(Environment.SpecialFolder.CommonStartup)
+            })
+            {
+                if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) continue;
+                try
+                {
+                    foreach (var f in Directory.GetFiles(dir))
+                    {
+                        string name = Path.GetFileName(f).ToLowerInvariant();
+                        if (WhitelistKeywords.Any(w => name.Contains(w.ToLowerInvariant()))) continue;
+                        if (keywords.Any(kw => name.Contains(kw.ToLowerInvariant())))
+                            matched.Add(f);
+                    }
+                }
+                catch { }
+            }
+            return matched;
         }
 
         private static void RunScDelete(string serviceName)
