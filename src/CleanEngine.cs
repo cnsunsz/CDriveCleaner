@@ -652,6 +652,11 @@ namespace CDriveCleaner
             BuildOtherDrivesItems(list, nonCDriveImCaches);
 
             // =========================================================================
+            // 六、国内常见推广/流氓软件卸载与残留清理（默认全部关闭 IsSelected = false）
+            // =========================================================================
+            list.AddRange(BloatwareScanner.BuildFamilyCatalogItems());
+
+            // =========================================================================
             // 六、无损 LZX 透明压缩模块
             // =========================================================================
             var compressCandidates = new (string Title, string Path, bool Admin)[]
@@ -1221,6 +1226,15 @@ namespace CDriveCleaner
                     bytes = FindDuplicateFilesForHardLink(item.TargetPaths, out _);
                     break;
 
+                case SpecialActionKind.BloatwareResidue:
+                    bytes = BloatwareScanner.ScanFamilyResidueBytes(item, out int extraCnt);
+                    item.ResidueExtraCount = extraCnt;
+                    break;
+
+                case SpecialActionKind.BloatwareAppUninstall:
+                    bytes = item.AppEntry?.EstimatedBytes ?? 0;
+                    break;
+
                 case SpecialActionKind.EdgeBrowserCache:
                     bytes = SumPathsBytes(item.TargetPaths);
                     string edgeDef = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"Microsoft\Edge\User Data\Default");
@@ -1578,6 +1592,12 @@ namespace CDriveCleaner
                     string badge = mergedCount > 0 ? $"已合并 {mergedCount} 个" : "占用中跳过";
                     return (actualSaved, badge, $"[完成] {item.Title}：成功合并 {mergedCount}/{pairs.Count} 个重复文件，释放约 {CleanItemViewModel.FormatRawBytes(actualSaved)}");
                 }
+
+                case SpecialActionKind.BloatwareResidue:
+                    return BloatwareScanner.ExecuteFamilyResidueClean(item, progressCallback);
+
+                case SpecialActionKind.BloatwareAppUninstall:
+                    return BloatwareScanner.ExecuteAppUninstallAndClean(item.AppEntry, progressCallback);
 
                 default:
                 {

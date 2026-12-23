@@ -70,11 +70,14 @@ namespace CDriveCleaner
                 var otherDrives = CleanEngine.GetOtherFixedDrives();
                 var catalog = CleanEngine.BuildCatalog();
 
-                // 断言 1：构建后所有条目初始均处于未扫描状态 (HasScanned == false)，且其他盘条目默认全部关闭 (IsSelected == false)
+                // 断言 1：构建后所有条目初始均处于未扫描状态 (HasScanned == false)，且其他盘与卸载残留条目默认全部关闭 (IsSelected == false)
                 if (catalog.Any(i => i.HasScanned))
                     throw new InvalidOperationException("Items should start in pending-scan state (HasScanned == false)!");
-                if (catalog.Where(i => i.Category == CleanCategory.OtherDrives).Any(i => i.IsSelected))
-                    throw new InvalidOperationException("OtherDrives items must be optional and unchecked by default!");
+                if (catalog.Where(i => i.Category == CleanCategory.OtherDrives || i.Category == CleanCategory.BloatwareRemoval).Any(i => i.IsSelected))
+                    throw new InvalidOperationException("OtherDrives and BloatwareRemoval items must be optional and unchecked by default!");
+
+                var bloatApps = BloatwareScanner.ScanInstalledBloatware();
+                Console.WriteLine($"[VERIFY-BLOATWARE] DetectedApps={bloatApps.Count}");
 
                 // 断言 2：模拟手动点击扫描全模块（含其他盘可选项）无异常
                 foreach (var item in catalog)

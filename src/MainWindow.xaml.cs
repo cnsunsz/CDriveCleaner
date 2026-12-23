@@ -190,6 +190,7 @@ namespace CDriveCleaner
             else if (sender == NavExpired) ApplyNavigationFilter("Expired");
             else if (sender == NavOptional) ApplyNavigationFilter("Optional");
             else if (sender == NavOtherDrives) ApplyNavigationFilter("OtherDrives");
+            else if (sender == NavBloatware) ApplyNavigationFilter("Bloatware");
             else if (sender == NavCompress) ApplyNavigationFilter("Compress");
         }
 
@@ -260,6 +261,13 @@ namespace CDriveCleaner
                     }
                     SectionHintText.Text = "默认关闭，不自动扫描其他硬盘；可点击「扫描其他磁盘」查看体积并按需勾选清理";
                     _currentViewItems = _allItems.Where(i => i.Category == CleanCategory.OtherDrives).ToList();
+                    break;
+
+                case "Bloatware":
+                    PageTitleText.Text = "软件卸载与残留清理 (类 Geek 强力扫描)";
+                    PageSubtitleText.Text = "检测 360系、金山毒霸系、腾讯推广系、2345/壁纸/压软系已装软件与残留（保护微信/QQ/企微/WPS）";
+                    SectionHintText.Text = "默认全部关闭；点击右下角「扫描软件与残留」查看检测结果，再勾选卸载或强清残留";
+                    _currentViewItems = _allItems.Where(i => i.Category == CleanCategory.BloatwareRemoval).ToList();
                     break;
 
                 case "Compress":
@@ -339,6 +347,10 @@ namespace CDriveCleaner
             {
                 return _currentViewItems.Count > 0 && _currentViewItems.All(i => !i.HasScanned);
             }
+            if (_activeNav == "Bloatware")
+            {
+                return _currentViewItems.Count > 0 && _currentViewItems.All(i => !i.HasScanned);
+            }
             return !_hasScannedOnce;
         }
 
@@ -358,6 +370,42 @@ namespace CDriveCleaner
                 // 在「其他磁盘」专页点击扫描时，扫描所有其他磁盘条目供用户查看体积
                 itemsToScan = _allItems.Where(i => i.Category == CleanCategory.OtherDrives).ToList();
             }
+            else if (_activeNav == "Bloatware")
+            {
+                // 在「软件卸载与残留」专页扫描：先动态扫注册表已装可疑软件，再扫各家族残留目录/服务/注册表
+                SetWorkingState(true, "正在扫描已安装的推广/壁纸软件与残留注册表...");
+                var detectedApps = await Task.Run(() => BloatwareScanner.ScanInstalledBloatware());
+                _allItems.RemoveAll(i => i.SpecialKind == SpecialActionKind.BloatwareAppUninstall);
+                int appIdx = 0;
+                foreach (var app in detectedApps)
+                {
+                    appIdx++;
+                    string ver = string.IsNullOrEmpty(app.Version) ? "" : $" v{app.Version}";
+                    string pub = string.IsNullOrEmpty(app.Publisher) ? "" : $" · {app.Publisher}";
+                    var appItem = new CleanItemViewModel
+                    {
+                        Id = $"bloat_app_{appIdx}",
+                        Title = $"[卸载软件] {app.DisplayName}{ver}",
+                        Subtitle = $"路径：{(string.IsNullOrEmpty(app.InstallLocation) ? "注册表卸载项" : app.InstallLocation)}{pub}（调用卸载并清扫残留）",
+                        Category = CleanCategory.BloatwareRemoval,
+                        IconBg = "#FF3B30",
+                        IconPath = "M9,3 H15 L16,5 H21 V7 H3 V5 H8 Z M5,9 H19 L18,20 A2,2 0 0,1 16,22 H8 A2,2 0 0,1 6,20 Z",
+                        RequireAdmin = !app.IsHKCU,
+                        IsSelected = false,
+                        SpecialKind = SpecialActionKind.BloatwareAppUninstall,
+                        AppEntry = app,
+                        SizeBytes = app.EstimatedBytes,
+                        HasScanned = true
+                    };
+                    appItem.UpdateBadgeBySize();
+                    appItem.SelectionChanged += OnItemSelectionChanged;
+                    _allItems.Insert(0, appItem);
+                }
+
+                itemsToScan = _allItems.Where(i => i.Category == CleanCategory.BloatwareRemoval).ToList();
+                _currentViewItems = itemsToScan;
+                CleanItemsList.ItemsSource = _currentViewItems;
+            }
             else if (_activeNav == "Compress")
             {
                 itemsToScan = _allItems.Where(i => i.Category == CleanCategory.LzxCompression).ToList();
@@ -365,7 +413,9 @@ namespace CDriveCleaner
             else
             {
                 itemsToScan = _allItems.Where(i =>
-                    i.Category != CleanCategory.OtherDrives || includeOtherDrives).ToList();
+                    i.Category != CleanCategory.OtherDrives &&
+                    i.Category != CleanCategory.BloatwareRemoval ||
+                    (i.Category == CleanCategory.OtherDrives && includeOtherDrives)).ToList();
             }
 
             if (itemsToScan.Count == 0)
@@ -408,7 +458,9 @@ namespace CDriveCleaner
 
             string scopeLog = _activeNav == "OtherDrives"
                 ? "其他本地磁盘垃圾只读扫描完成。"
-                : (includeOtherDrives ? "C 盘与其他已选本地磁盘只读扫描完成。" : "C 盘各模块只读扫描完成（未触碰其他磁盘）。");
+                : (_activeNav == "Bloatware"
+                    ? "已装推广软件与 360/金山/腾讯/2345 家族残留扫描完成。"
+                    : (includeOtherDrives ? "C 盘与其他已选本地磁盘只读扫描完成。" : "C 盘各模块只读扫描完成（未触碰其他磁盘）。"));
 
             AppendLog(scopeLog);
             RefreshStorageBar();
@@ -444,6 +496,16 @@ namespace CDriveCleaner
                 var ans = MessageBox.Show(this,
                     "您勾选了「系统还原点」清理，执行后将删除 C 盘现有的历史还原点。确认继续吗？",
                     "确认清理系统还原点",
+                    MessageBoxButton.YesNo,
+                    MessageBoxImage.Warning);
+                if (ans != MessageBoxResult.Yes) return;
+            }
+
+            if (targets.Any(t => t.Category == CleanCategory.BloatwareRemoval))
+            {
+                var ans = MessageBox.Show(this,
+                    "您勾选了软件卸载或残留深度清理项目（包含进程结束、残留服务与注册表键清理）。请确认已核对勾选内容并继续？",
+                    "确认卸载与强力清残留",
                     MessageBoxButton.YesNo,
                     MessageBoxImage.Warning);
                 if (ans != MessageBoxResult.Yes) return;
@@ -540,7 +602,9 @@ namespace CDriveCleaner
             if (IsPrimaryButtonInScanMode())
             {
                 ScanButton.Visibility = Visibility.Collapsed;
-                PrimaryActionButton.Content = _activeNav == "OtherDrives" ? "扫描其他磁盘" : "开始扫描";
+                PrimaryActionButton.Content = _activeNav == "OtherDrives"
+                    ? "扫描其他磁盘"
+                    : (_activeNav == "Bloatware" ? "扫描软件与残留" : "开始扫描");
             }
             else
             {
@@ -551,6 +615,7 @@ namespace CDriveCleaner
                     "Overview" => "一键清理已勾选项目",
                     "Optional" => "清理已勾选的可选项",
                     "OtherDrives" => "清理已勾选的其他盘垃圾",
+                    "Bloatware" => "卸载并强清已勾选残留",
                     _ => "立即清理已勾选项目"
                 };
             }
@@ -577,6 +642,10 @@ namespace CDriveCleaner
                     StatusSummaryText.Text = _currentViewItems.Count == 0
                         ? "未检测到除 C 盘外的其他本地固定磁盘"
                         : "尚未扫描其他磁盘 · 请点击右侧「扫描其他磁盘」检测空间占用";
+                }
+                else if (_activeNav == "Bloatware")
+                {
+                    StatusSummaryText.Text = "尚未扫描 · 点击右侧「扫描软件与残留」检测已装推广软件与残留项";
                 }
                 else
                 {

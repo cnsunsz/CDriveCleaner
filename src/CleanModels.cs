@@ -20,6 +20,8 @@ namespace CDriveCleaner
         SystemOptional,
         /// <summary>其他本地磁盘（D:/E:/F: 等）垃圾与迁移缓存扫描（可选项，默认不勾选）</summary>
         OtherDrives,
+        /// <summary>国内常见推广/流氓软件卸载与残留深度清理（类 Geek，默认不勾选）</summary>
+        BloatwareRemoval,
         /// <summary>无损 LZX 透明压缩目录</summary>
         LzxCompression
     }
@@ -43,6 +45,8 @@ namespace CDriveCleaner
         RecycleBinDrive,
         OtherDriveShallowJunk,
         SafeHardLinkMerge,
+        BloatwareResidue,
+        BloatwareAppUninstall,
         LzxCompressDir
     }
 
@@ -107,6 +111,12 @@ namespace CDriveCleaner
 
         /// <summary>浅层扫描检出的离散垃圾文件列表（仅 OtherDriveShallowJunk 使用，纯内存缓存）</summary>
         public List<string> DetectedJunkFiles { get; set; } = new List<string>();
+
+        /// <summary>检测到的残留服务/注册表项数量（仅 BloatwareResidue 使用）</summary>
+        public int ResidueExtraCount { get; set; }
+
+        /// <summary>关联的已安装软件卸载元数据（仅 BloatwareAppUninstall 使用）</summary>
+        public BloatwareScanner.DetectedAppEntry AppEntry { get; set; }
 
         /// <summary>是否已完成过至少一次扫描</summary>
         public bool HasScanned
@@ -226,6 +236,20 @@ namespace CDriveCleaner
                 StatusText = _sizeBytes > 0 ? $"目录 {FormatRawBytes(_sizeBytes)}" : "空目录";
                 BadgeColor = _sizeBytes > 0 ? "#5856D6" : "#8E8E93";
                 BadgeBg = _sizeBytes > 0 ? "#EFEFF9" : "#F2F2F7";
+                return;
+            }
+            if (SpecialKind == SpecialActionKind.BloatwareResidue && _sizeBytes < 100 * 1024 && ResidueExtraCount > 0)
+            {
+                StatusText = $"残留 {ResidueExtraCount} 项";
+                BadgeColor = "#FF9500";
+                BadgeBg = "#FFF4E5";
+                return;
+            }
+            if (SpecialKind == SpecialActionKind.BloatwareAppUninstall)
+            {
+                StatusText = _sizeBytes > 0 ? $"已装 {FormatRawBytes(_sizeBytes)}" : "已检测到";
+                BadgeColor = "#FF3B30";
+                BadgeBg = "#FFECEB";
                 return;
             }
 

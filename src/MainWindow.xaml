@@ -163,6 +163,12 @@
                                      Tag="M4,5 H20 A2,2 0 0,1 22,7 V17 A2,2 0 0,1 20,19 H4 A2,2 0 0,1 2,17 V7 A2,2 0 0,1 4,5 Z M5,14 A1.5,1.5 0 1,0 8,14 A1.5,1.5 0 0,0 5,14 Z M11,13 H19 V15 H11 Z"
                                      Checked="NavRadio_Checked"/>
 
+                        <RadioButton x:Name="NavBloatware"
+                                     Style="{StaticResource SidebarNavStyle}"
+                                     Content="软件卸载与残留"
+                                     Tag="M12,2 L4,5.5 V11.5 C4,16.8 7.4,21.6 12,23 C16.6,21.6 20,16.8 20,11.5 V5.5 Z M9,9 L15,15 M15,9 L9,15"
+                                     Checked="NavRadio_Checked"/>
+
                         <RadioButton x:Name="NavCompress"
                                      Style="{StaticResource SidebarNavStyle}"
                                      Content="无损 LZX 透明压缩"

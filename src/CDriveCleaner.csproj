@@ -16,7 +16,7 @@
     <AutoGenerateBindingRedirects>false</AutoGenerateBindingRedirects>
     <GenerateSerializationAssemblies>Off</GenerateSerializationAssemblies>
     <Deterministic>true</Deterministic>
-    <Version>2.2.0</Version>
+    <Version>2.3.0</Version>
     <Product>CDrive Cleaner</Product>
     <Description>Windows 磁盘深度清理与无损 LZX 透明压缩工具（零运行时残留）</Description>
     <Copyright>Copyright © 2026 cnsunsz</Copyright>
